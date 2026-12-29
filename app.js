@@ -83,6 +83,10 @@ function loadDb() {
         parsed.settings = parsed.settings || {};
         if (!parsed.settings.spreadsheetId) parsed.settings.spreadsheetId = '1uimzpRgE3BCXFixanFAeF_GuujO96NzGDcH5OVITlgQ';
         if (typeof parsed.settings.autoSyncSheets !== 'boolean') parsed.settings.autoSyncSheets = true;
+        if (typeof parsed.settings.soundEnabled !== 'boolean') parsed.settings.soundEnabled = true;
+        if (!parsed.settings.labelWidthMm) parsed.settings.labelWidthMm = 50;
+        if (!parsed.settings.labelHeightMm) parsed.settings.labelHeightMm = 30;
+        if (typeof parsed.settings.labelShowLogo !== 'boolean') parsed.settings.labelShowLogo = true;
         return parsed;
       }
     }
@@ -116,8 +120,15 @@ function saveSession(s) {
 
 window.addEventListener('storage', (e) => {
   if (e.key === STORAGE_KEY && e.newValue) {
-    db = JSON.parse(e.newValue);
+    const prevIds = new Set((db.orders || []).map(o => o.id));
+    const nextDb = JSON.parse(e.newValue);
+    const newQrOrders = (nextDb.orders || []).filter(o => !prevIds.has(o.id) && o.source === 'Customer QR');
+    db = nextDb;
     renderApp();
+    if (newQrOrders.length > 0 && session?.mode === 'staff') {
+      playSound('order');
+      toast(`🔔 Order QR baru dari ${newQrOrders[0].tableNo} (${newQrOrders[0].id})!`, 'warning');
+    }
   }
 });
 
@@ -374,8 +385,8 @@ function renderAuthScreen() {
       <div class="auth-brand">
         <div>
           <div class="brand-logo">
-            <div class="brand-logo-mark">${ICONS.coffee}</div>
-            <div class="brand-logo-text">${esc(db.settings.storeName.split(' ')[0] || 'BarraPOS')}</div>
+            <div class="brand-logo-mark">${renderBrandLogoInner()}</div>
+            <div class="brand-logo-text">${esc(db.settings.storeName || 'BarraPOS')}</div>
           </div>
           <h1>Order Mandiri Meja &amp; POS Kasir Modern dalam Satu Aplikasi.</h1>
           <p>Dirancang ringan untuk HP, nyaman di Tablet kasir, dan lengkap dengan dashboard monitoring serta laporan laba rugi PDF untuk Laptop Owner.</p>
@@ -753,14 +764,18 @@ function renderCustomerTrackingHtml() {
 function renderStaffShell() {
   const isAdmin = session.role === 'admin';
   const pendingCount = db.orders.filter(o => o.status === 'pending' || o.status === 'preparing').length;
+  const lowStockCount = getLowStockIngredients().length;
 
   const navItems = [
     ...(isAdmin ? [{ id: 'dashboard', label: 'Dashboard', icon: ICONS.dashboard }] : []),
     { id: 'pos', label: 'POS Kasir', icon: ICONS.pos },
     { id: 'orders', label: 'Pesanan & Tracking', icon: ICONS.orders, badge: pendingCount > 0 ? pendingCount : null },
-    { id: 'inventory', label: 'Menu, Stok & HPP', icon: ICONS.box },
+    { id: 'inventory', label: 'Menu, Stok & HPP', icon: ICONS.box, badge: lowStockCount > 0 ? lowStockCount : null, badgeClass: 'danger' },
     { id: 'cashflow', label: 'Cashflow / Arus Kas', icon: ICONS.wallet },
-    ...(isAdmin ? [{ id: 'report', label: 'Laporan Laba Rugi', icon: ICONS.report }] : []),
+    ...(isAdmin ? [
+      { id: 'engineering', label: 'Menu Engineering', icon: ICONS.tag },
+      { id: 'report', label: 'Laporan Laba Rugi', icon: ICONS.report }
+    ] : []),
     { id: 'members', label: 'Member & Promo', icon: ICONS.tag },
     ...(isAdmin ? [
       { id: 'voids', label: 'Pembatalan / Void', icon: ICONS.void },
@@ -776,8 +791,8 @@ function renderStaffShell() {
   sidebar.innerHTML = `
     <div class="sidebar-brand">
       <div class="sidebar-brand-left">
-        <div class="brand-logo-mark">${ICONS.coffee}</div>
-        <span>${esc(db.settings.storeName.split(' ')[0] || 'BarraPOS')}</span>
+        <div class="brand-logo-mark">${renderBrandLogoInner()}</div>
+        <span>${esc(db.settings.storeName || 'BarraPOS')}</span>
       </div>
       <button class="btn btn-ghost btn-icon" style="color:#fff;display:none;" id="sidebar-close-btn" onclick="toggleSidebar(false)">✕</button>
     </div>
@@ -786,7 +801,7 @@ function renderStaffShell() {
         <button class="nav-item ${ui.route === n.id ? 'active' : ''}" onclick="navigate('${n.id}')">
           ${n.icon}
           <span>${n.label}</span>
-          ${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ''}
+          ${n.badge ? `<span class="nav-badge ${n.badgeClass || ''}">${n.badge}</span>` : ''}
         </button>
       `).join('')}
     </nav>
@@ -806,15 +821,16 @@ function renderStaffShell() {
 
   const titles = {
     dashboard: ['Dashboard Owner', 'Ringkasan performa penjualan, stok, dan arus kas hari ini'],
-    pos: ['POS Kasir', 'Proses pesanan langsung, member promo, dan cetak struk cepat'],
-    orders: ['Pesanan & Tracking', 'Pantau antrian order dari meja QR & kasir serta cetak ulang struk'],
+    pos: ['POS Kasir', 'Proses pesanan langsung, member promo, label cup, dan cetak struk cepat'],
+    orders: ['Pesanan & Tracking', 'Pantau antrian order QR & kasir, cetak ulang struk & stiker label cup'],
     inventory: ['Menu, Stok & HPP', 'Kelola produk, harga pokok penjualan, bahan baku, foto Drive & QR meja'],
     cashflow: ['Cashflow / Arus Kas', 'Pencatatan kas masuk & keluar otomatis maupun manual'],
+    engineering: ['Menu Engineering & COGS', 'Analisis kesehatan COGS, margin kontribusi, dan matriks popularitas menu'],
     report: ['Laporan Laba Rugi', 'Format standar akuntansi SAK EMKM lengkap dengan Kop Surat PDF'],
     members: ['Member & Promo', 'Database loyalitas pelanggan dan aturan promo khusus member'],
     voids: ['Pembatalan / Void', 'Riwayat pembatalan transaksi terintegrasi stok, bahan baku & kas'],
     employees: ['Manajemen Karyawan', 'Atur ID login, password, dan hak akses Admin/Kasir'],
-    settings: ['Pengaturan', 'Profil toko, upload QRIS, integrasi Google Drive (lh3), dan Reset Data']
+    settings: ['Pengaturan', 'Logo outlet, suara notifikasi, ukuran label cup, QRIS, Google Sheets & Drive']
   };
   const [title, subtitle] = titles[ui.route] || ['BarraPOS', ''];
 
@@ -827,6 +843,9 @@ function renderStaffShell() {
       </div>
     </div>
     <div class="topbar-right">
+      <button class="sound-toggle ${db.settings.soundEnabled !== false ? 'on' : ''}" onclick="toggleSoundEnabled()" title="Aktifkan/nonaktifkan notifikasi suara">
+        ${db.settings.soundEnabled !== false ? '🔊 Suara' : '🔇 Mute'}
+      </button>
       <span class="badge badge-teal">${new Date().toLocaleDateString('id-ID', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}</span>
       ${ui.route !== 'pos' ? `<button class="btn btn-primary btn-sm" onclick="navigate('pos')">+ Transaksi Baru</button>` : ''}
     </div>
@@ -843,6 +862,7 @@ function renderStaffShell() {
     if (ui.inventoryTab === 'qr') setTimeout(renderQrCodes, 30);
   }
   else if (ui.route === 'cashflow') content.innerHTML = renderCashflowView();
+  else if (ui.route === 'engineering') content.innerHTML = renderMenuEngineeringView();
   else if (ui.route === 'report') content.innerHTML = renderReportView();
   else if (ui.route === 'members') content.innerHTML = renderMembersView();
   else if (ui.route === 'voids') content.innerHTML = renderVoidsView();
@@ -901,6 +921,7 @@ function renderDashboardView() {
   const topProds = Object.entries(prodCount).sort((a, b) => b[1] - a[1]).slice(0, 5);
 
   return `
+    ${buildStockReminderBanner()}
     <div class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-head">
@@ -1472,12 +1493,19 @@ function completeOrderCheckout() {
 
   saveDb();
 
+  const lowNow = getLowStockIngredients();
+  if (lowNow.length > 0 && isPos) {
+    toast(`⚠️ Reminder: ${lowNow.length} bahan baku menipis (${lowNow.map(i => i.name).slice(0, 2).join(', ')})`, 'warning');
+  }
+
   if (isPos) {
+    playSound('success');
     clearPosCart();
     closeModal();
     toast(`Order ${order.id} berhasil disimpan!`, 'success');
     openReceiptModal(order.id);
   } else {
+    playSound('order');
     ui.custCart = [];
     ui.custOrderNote = '';
     ui.custPromoCode = '';
@@ -1558,6 +1586,7 @@ function renderOrdersView() {
                   <td class="text-right">
                     <div style="display:inline-flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
                       ${nextBtn}
+                      <button class="btn btn-secondary btn-sm" onclick="openCupLabelModal('${o.id}')" title="Cetak Label Stiker Cup">🏷 Label</button>
                       <button class="btn btn-secondary btn-sm" onclick="openReceiptModal('${o.id}')" title="Cetak Struk">${ICONS.printer}</button>
                       ${isAdmin && o.status !== 'void' ? `<button class="btn btn-danger-soft btn-sm" onclick="openVoidOrderModal('${o.id}')">Void</button>` : ''}
                     </div>
@@ -1582,9 +1611,11 @@ function advanceOrderStatus(orderId, nextStatus) {
 }
 
 function buildReceiptHtml(o) {
+  const logo = outletLogoUrl();
   return `
     <div class="receipt-paper">
       <div class="receipt-center">
+        ${logo ? `<img class="receipt-logo" src="${esc(logo)}" alt="Logo" />` : ''}
         <div class="receipt-title">${esc(db.settings.storeName.toUpperCase())}</div>
         <div style="font-size:11px;">${esc(db.settings.address)}</div>
         <div style="font-size:11px;">Telp: ${esc(db.settings.phone)}</div>
@@ -1629,6 +1660,7 @@ function openReceiptModal(orderId) {
     </div>
     <div class="modal-footer">
       <button class="btn btn-secondary" onclick="closeModal()">Tutup</button>
+      <button class="btn btn-secondary" onclick="openCupLabelModal('${o.id}')">🏷 Label Cup</button>
       <button class="btn btn-primary" onclick="printElement(buildReceiptHtml(db.orders.find(x=>x.id==='${o.id}')))">${ICONS.printer} Cetak Struk</button>
     </div>
   `, 'modal-sm');
@@ -2245,7 +2277,7 @@ function buildIncomeStatementPaper() {
   return `
     <div class="statement-paper">
       <div class="kop-surat">
-        <div class="kop-logo">B</div>
+        <div class="kop-logo">${outletLogoUrl() ? `<img src="${esc(outletLogoUrl())}" alt="Logo" />` : esc((db.settings.storeName || 'B').slice(0, 1).toUpperCase())}</div>
         <div class="kop-info">
           <h2>${esc(db.settings.legalName.toUpperCase())} — ${esc(db.settings.storeName.toUpperCase())}</h2>
           <p>${esc(db.settings.address)}</p>
@@ -2620,6 +2652,46 @@ function doPost(e) {
 
       <div style="display:flex;flex-direction:column;gap:18px;">
         <div class="card">
+          <div class="card-header"><h3 class="card-title">Logo Outlet &amp; Tampilan Dashboard</h3></div>
+          <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px;">
+            <div style="width:68px;height:68px;border-radius:14px;background:var(--teal-500);color:#fff;display:flex;align-items:center;justify-content:center;overflow:hidden;border:1px solid var(--border-color);flex-shrink:0;">
+              ${outletLogoUrl() ? `<img id="settings-logo-preview" src="${esc(outletLogoUrl())}" class="outlet-logo-img" alt="Logo Outlet" />` : `<span id="settings-logo-fallback">${ICONS.coffee}</span>`}
+            </div>
+            <div style="flex:1;min-width:180px;">
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <label class="btn btn-primary btn-sm" style="cursor:pointer;" for="logo-file-input">${ICONS.upload} Upload Logo Outlet</label>
+                <input type="file" id="logo-file-input" accept="image/*" class="hidden" onchange="handleOutletLogoUpload(this)" />
+                ${outletLogoUrl() ? `<button class="btn btn-danger-soft btn-sm" onclick="resetOutletLogo()">Hapus Logo</button>` : ''}
+              </div>
+              <div class="muted" style="font-size:11.5px;margin-top:6px;">Otomatis terintegrasi di <strong>Sidebar Dashboard</strong>, <strong>Struk Thermal</strong>, <strong>Kop Surat PDF</strong>, dan <strong>Label Stiker Cup</strong>.</div>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid var(--border-color);padding-top:12px;margin-top:8px;">
+            <div class="fw-700" style="font-size:13px;margin-bottom:8px;">Notifikasi Suara</div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;">
+              <input type="checkbox" id="set-sound-on" ${s.soundEnabled !== false ? 'checked' : ''} onchange="toggleSoundEnabled(this.checked)" /> Aktifkan suara saat ada order QR baru &amp; transaksi sukses
+            </label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="btn btn-secondary btn-sm" onclick="playSound('order', true)">🔊 Tes Suara Order QR</button>
+              <button class="btn btn-secondary btn-sm" onclick="playSound('success', true)">🔔 Tes Suara Sukses</button>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid var(--border-color);padding-top:12px;margin-top:14px;">
+            <div class="fw-700" style="font-size:13px;margin-bottom:8px;">Ukuran Default Stiker Label Cup (mm)</div>
+            <div class="form-grid-2">
+              <div class="field" style="margin-bottom:8px;"><label>Lebar (mm)</label><input class="input" type="number" id="set-lbl-w" min="30" max="120" value="${s.labelWidthMm || 50}" /></div>
+              <div class="field" style="margin-bottom:8px;"><label>Tinggi (mm)</label><input class="input" type="number" id="set-lbl-h" min="20" max="100" value="${s.labelHeightMm || 30}" /></div>
+            </div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;">
+              <input type="checkbox" id="set-lbl-logo" ${s.labelShowLogo !== false ? 'checked' : ''} /> Tampilkan logo outlet pada stiker cup
+            </label>
+            <button class="btn btn-secondary btn-sm" onclick="saveLabelDefaults()">Simpan Ukuran Label</button>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="card-header"><h3 class="card-title">Upload Gambar QRIS Pembayaran</h3></div>
           <div class="qris-box" style="padding:12px;">
             <img id="settings-qris-preview" src="${esc(s.qrisLh3Url || s.qrisImage)}" alt="QRIS" style="max-height:190px;" />
@@ -2862,3 +2934,503 @@ document.addEventListener('DOMContentLoaded', () => {
   }
   renderApp();
 });
+
+// ==========================================================================
+// 12. V2 FEATURES:
+//     - Outlet Logo Integration (Dashboard, Receipt, Kop Surat, Cup Label)
+//     - Web Audio API Sound Notifications (QR Order & Checkout Success)
+//     - Low-Stock Ingredient Reminder Banner & Modal
+//     - Customizable Cup Sticker Label Printer
+//     - Menu Engineering & COGS Health Matrix (Kasavana & Smith)
+// ==========================================================================
+
+function outletLogoUrl() {
+  return (db.settings && (db.settings.logoLh3Url || db.settings.logoImage)) || '';
+}
+
+function renderBrandLogoInner() {
+  const logo = outletLogoUrl();
+  if (logo) return `<img src="${esc(logo)}" class="outlet-logo-img" alt="Logo" />`;
+  return ICONS.coffee;
+}
+
+async function handleOutletLogoUpload(input) {
+  const file = input.files?.[0];
+  if (!file) return;
+  toast('Mengunggah logo outlet...', 'default');
+  const res = await uploadImageToDrive(file, 'logo');
+  db.settings.logoImage = res.image;
+  db.settings.logoLh3Url = res.lh3Url;
+  saveDb();
+  toast(res.live ? 'Logo outlet tersimpan di Google Drive & aktif di seluruh tampilan!' : 'Logo outlet berhasil diperbarui di Dashboard, Struk & Label Cup!', 'success');
+  renderStaffShell();
+}
+
+function resetOutletLogo() {
+  if (!confirm('Kembalikan ke logo default BarraPOS?')) return;
+  db.settings.logoImage = '';
+  db.settings.logoLh3Url = '';
+  saveDb();
+  toast('Logo dikembalikan ke default.', 'success');
+  renderStaffShell();
+}
+
+function saveLabelDefaults() {
+  const w = Math.max(30, Math.min(120, Number(document.getElementById('set-lbl-w')?.value) || 50));
+  const h = Math.max(20, Math.min(100, Number(document.getElementById('set-lbl-h')?.value) || 30));
+  const showLogo = document.getElementById('set-lbl-logo')?.checked !== false;
+  db.settings.labelWidthMm = w;
+  db.settings.labelHeightMm = h;
+  db.settings.labelShowLogo = showLogo;
+  saveDb();
+  toast(`Ukuran default label cup disimpan: ${w}×${h} mm`, 'success');
+}
+
+// --- Web Audio API Sound Engine (Zero external MP3 required) ---
+let audioCtx = null;
+function getAudioCtx() {
+  if (!audioCtx) {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (Ctx) audioCtx = new Ctx();
+  }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+
+function playTone(ctx, freq, startOffset, duration, volume = 0.14, type = 'sine') {
+  const osc = ctx.createOscillator();
+  const gain = ctx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, ctx.currentTime + startOffset);
+  gain.gain.setValueAtTime(0.001, ctx.currentTime + startOffset);
+  gain.gain.exponentialRampToValueAtTime(volume, ctx.currentTime + startOffset + 0.02);
+  gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + startOffset + duration);
+  osc.connect(gain);
+  gain.connect(ctx.destination);
+  osc.start(ctx.currentTime + startOffset);
+  osc.stop(ctx.currentTime + startOffset + duration + 0.02);
+}
+
+function playSound(kind = 'success', force = false) {
+  if (!force && db.settings && db.settings.soundEnabled === false) return;
+  try {
+    const ctx = getAudioCtx();
+    if (!ctx) return;
+    if (kind === 'order') {
+      // Friendly 3-note cafe bell chime for incoming barcode table orders
+      playTone(ctx, 587.33, 0, 0.18, 0.16, 'triangle');     // D5
+      playTone(ctx, 783.99, 0.16, 0.18, 0.16, 'triangle');  // G5
+      playTone(ctx, 1046.50, 0.32, 0.34, 0.18, 'sine');     // C6
+    } else {
+      // Clean 2-note success ding for completed transaction
+      playTone(ctx, 659.25, 0, 0.14, 0.12, 'sine');         // E5
+      playTone(ctx, 987.77, 0.12, 0.28, 0.14, 'sine');      // B5
+    }
+  } catch (e) { /* browser autoplay guard */ }
+}
+
+function toggleSoundEnabled(val) {
+  db.settings.soundEnabled = typeof val === 'boolean' ? val : (db.settings.soundEnabled === false);
+  saveDb();
+  if (db.settings.soundEnabled) playSound('success', true);
+  toast(db.settings.soundEnabled ? 'Notifikasi suara diaktifkan' : 'Notifikasi suara dibisukan (mute)', 'success');
+  if (session?.mode === 'staff') renderStaffShell();
+}
+
+// --- Low Stock Ingredient Reminder ---
+function getLowStockIngredients() {
+  return (db.ingredients || []).filter(i => i.stock <= i.minStock * 1.15);
+}
+
+function buildStockReminderBanner() {
+  const lows = getLowStockIngredients();
+  if (!lows.length) return '';
+  const critical = lows.filter(i => i.stock <= i.minStock).length;
+  return `
+    <div class="stock-reminder-banner">
+      <div class="stock-reminder-left">
+        <span class="pulse-dot"></span>
+        <div>
+          <strong>Reminder Bahan Baku!</strong> ${critical > 0 ? `${critical} bahan di bawah batas minimum` : `${lows.length} bahan mendekati batas minimum`}:
+          <span>${lows.slice(0, 3).map(i => `${esc(i.name)} (${i.stock} ${esc(i.unit)})`).join(', ')}${lows.length > 3 ? ` +${lows.length - 3} lainnya` : ''}</span>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-secondary btn-sm" onclick="openLowStockModal()">Lihat Daftar</button>
+        <button class="btn btn-danger btn-sm" onclick="ui.inventoryTab='ingredients';navigate('inventory')">Restock Sekarang</button>
+      </div>
+    </div>
+  `;
+}
+
+function openLowStockModal() {
+  const lows = getLowStockIngredients();
+  openModal(`
+    <div class="modal-header">
+      <h3>Reminder Bahan Baku Akan Habis (${lows.length})</h3>
+      <button class="btn btn-ghost btn-icon" onclick="closeModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      ${lows.length === 0 ? `<p class="text-success fw-700 text-center">Semua bahan baku dalam kondisi aman!</p>` : `
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          ${lows.map(i => {
+            const isCrit = i.stock <= i.minStock;
+            return `
+              <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border:1px solid ${isCrit ? '#fecaca' : '#fde68a'};background:${isCrit ? '#fef2f2' : '#fffbeb'};border-radius:10px;">
+                <div>
+                  <div class="fw-700">${esc(i.name)}</div>
+                  <div class="muted" style="font-size:11.5px;">Batas minimum: ${i.minStock} ${esc(i.unit)}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="badge ${isCrit ? 'badge-danger' : 'badge-warning'}">${i.stock} ${esc(i.unit)}</span>
+                  <button class="btn btn-primary btn-sm" onclick="closeModal();openRestockModal('${i.id}')">Restock</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `}
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal()">Tutup</button>
+    </div>
+  `, 'modal-sm');
+}
+
+// --- Customizable Cup Sticker Label Printer ---
+let labelDraft = { orderId: null, widthMm: 50, heightMm: 30, showLogo: true };
+
+function openCupLabelModal(orderId) {
+  const o = db.orders.find(x => x.id === orderId);
+  if (!o) return;
+  labelDraft = {
+    orderId,
+    widthMm: db.settings.labelWidthMm || 50,
+    heightMm: db.settings.labelHeightMm || 30,
+    showLogo: db.settings.labelShowLogo !== false
+  };
+  renderCupLabelModal();
+}
+
+function buildCupLabelsHtml(o, widthMm, heightMm, showLogo) {
+  const logo = showLogo ? outletLogoUrl() : '';
+  const timeStr = new Date(o.createdAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+  const totalCups = o.items.reduce((s, it) => s + it.qty, 0);
+  let cupIdx = 0;
+  const labels = [];
+
+  o.items.forEach(it => {
+    for (let c = 0; c < it.qty; c++) {
+      cupIdx += 1;
+      const noteText = it.note || o.orderNote || '';
+      labels.push(`
+        <div class="cup-label" style="--lbl-w:${widthMm}mm;--lbl-h:${heightMm}mm;">
+          <div class="cup-label-top">
+            <div class="cup-label-brand">
+              ${logo ? `<img class="cup-label-logo" src="${esc(logo)}" alt="" />` : ''}
+              <span class="cup-label-store">${esc(db.settings.storeName.toUpperCase())}</span>
+            </div>
+            <span class="cup-label-table">${esc(o.tableNo.toUpperCase())}</span>
+          </div>
+          <div class="cup-label-mid">
+            <div class="cup-label-item">${esc(it.name)}</div>
+            ${noteText ? `<div class="cup-label-note">★ ${esc(noteText)}</div>` : ''}
+          </div>
+          <div class="cup-label-foot">
+            <span>${esc(o.customerName || 'Tamu')} • ${timeStr}</span>
+            <span class="cup-label-count">CUP ${cupIdx}/${totalCups}</span>
+          </div>
+        </div>
+      `);
+    }
+  });
+
+  return `<div class="cup-label-sheet">${labels.join('')}</div>`;
+}
+
+function setLabelPreset(w, h) {
+  labelDraft.widthMm = w;
+  labelDraft.heightMm = h;
+  renderCupLabelModal();
+}
+
+function renderCupLabelModal() {
+  const o = db.orders.find(x => x.id === labelDraft.orderId);
+  if (!o) return;
+  const presets = [[40, 30], [50, 30], [58, 40], [60, 40], [80, 50]];
+  const totalCups = o.items.reduce((s, it) => s + it.qty, 0);
+
+  openModal(`
+    <div class="modal-header">
+      <h3>Cetak Stiker Label Cup — ${esc(o.id)} (${totalCups} cup)</h3>
+      <button class="btn btn-ghost btn-icon" onclick="closeModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="field" style="margin-bottom:8px;">
+        <label>Pilih Ukuran Preset Thermal Label</label>
+        <div class="preset-grid">
+          ${presets.map(([w, h]) => `
+            <button type="button" class="pill ${labelDraft.widthMm == w && labelDraft.heightMm == h ? 'active' : ''}" onclick="setLabelPreset(${w},${h})">${w}×${h} mm</button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="form-grid-3" style="margin-bottom:12px;">
+        <div class="field" style="margin-bottom:0;">
+          <label>Lebar Custom (mm)</label>
+          <input class="input" type="number" min="30" max="120" value="${labelDraft.widthMm}" onchange="labelDraft.widthMm=Math.max(30,Math.min(120,Number(this.value)||50));renderCupLabelModal()" />
+        </div>
+        <div class="field" style="margin-bottom:0;">
+          <label>Tinggi Custom (mm)</label>
+          <input class="input" type="number" min="20" max="100" value="${labelDraft.heightMm}" onchange="labelDraft.heightMm=Math.max(20,Math.min(100,Number(this.value)||30));renderCupLabelModal()" />
+        </div>
+        <div class="field" style="margin-bottom:0;justify-content:flex-end;">
+          <label style="display:flex;align-items:center;gap:6px;padding:10px 0;cursor:pointer;">
+            <input type="checkbox" ${labelDraft.showLogo ? 'checked' : ''} onchange="labelDraft.showLogo=this.checked;renderCupLabelModal()" /> Logo Outlet
+          </label>
+        </div>
+      </div>
+
+      <div class="cup-label-preview-wrap">
+        ${buildCupLabelsHtml(o, labelDraft.widthMm, labelDraft.heightMm, labelDraft.showLogo)}
+      </div>
+      <div class="muted text-center" style="font-size:11.5px;margin-top:8px;">Ukuran aktif: <strong>${labelDraft.widthMm}×${labelDraft.heightMm} mm</strong> • Otomatis 1 stiker per cup (${totalCups} stiker)</div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeModal()">Tutup</button>
+      <button class="btn btn-secondary" onclick="db.settings.labelWidthMm=labelDraft.widthMm;db.settings.labelHeightMm=labelDraft.heightMm;db.settings.labelShowLogo=labelDraft.showLogo;saveDb();toast('Ukuran default label disimpan!','success')">Simpan Ukuran Default</button>
+      <button class="btn btn-primary" onclick="printCupLabels()">${ICONS.printer} Cetak ${totalCups} Stiker</button>
+    </div>
+  `, 'modal-lg');
+}
+
+function printCupLabels() {
+  const o = db.orders.find(x => x.id === labelDraft.orderId);
+  if (!o) return;
+  const { widthMm, heightMm, showLogo } = labelDraft;
+  const styleTag = `<style>@page { size: ${widthMm}mm ${heightMm}mm; margin: 0; }</style>`;
+  printElement(styleTag + buildCupLabelsHtml(o, widthMm, heightMm, showLogo));
+}
+
+// --- Menu Engineering & COGS Health Matrix (Kasavana & Smith) ---
+function computeMenuEngineering() {
+  const now = new Date();
+  const validOrders = db.orders.filter(o => {
+    if (o.status === 'void') return false;
+    if (ui.reportPeriod === 'today') return isSameDay(o.createdAt, now);
+    if (ui.reportPeriod === 'month') {
+      const d = new Date(o.createdAt);
+      return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+    }
+    return true;
+  });
+
+  const qtyByProd = {};
+  validOrders.forEach(o => o.items.forEach(it => {
+    qtyByProd[it.productId] = (qtyByProd[it.productId] || 0) + it.qty;
+  }));
+
+  const items = db.products.map(p => {
+    const qty = qtyByProd[p.id] || 0;
+    const price = Number(p.price) || 0;
+    const hpp = Number(p.hpp) || 0;
+    const cm = price - hpp;
+    const cogsPct = price > 0 ? (hpp / price) * 100 : 0;
+    const revenue = qty * price;
+    const totalCogs = qty * hpp;
+    const totalProfit = qty * cm;
+    return { id: p.id, name: p.name, category: p.category, qty, price, hpp, cm, cogsPct, revenue, totalCogs, totalProfit };
+  });
+
+  const totalQty = items.reduce((s, i) => s + i.qty, 0);
+  const totalRevenue = items.reduce((s, i) => s + i.revenue, 0);
+  const totalCogs = items.reduce((s, i) => s + i.totalCogs, 0);
+  const totalProfit = items.reduce((s, i) => s + i.totalProfit, 0);
+  const avgCogsPct = totalRevenue > 0 ? (totalCogs / totalRevenue) * 100 : (items.reduce((s, i) => s + i.cogsPct, 0) / Math.max(1, items.length));
+
+  // Benchmarks: 70% average popularity rule, weighted average contribution margin
+  const popBenchmark = totalQty > 0 ? (100 / Math.max(1, items.length)) * 0.7 : 0;
+  const cmBenchmark = totalQty > 0 ? totalProfit / totalQty : (items.reduce((s, i) => s + i.cm, 0) / Math.max(1, items.length));
+
+  items.forEach(i => {
+    i.popPct = totalQty > 0 ? (i.qty / totalQty) * 100 : 0;
+    const highPop = totalQty > 0 ? i.popPct >= popBenchmark : false;
+    const highProfit = i.cm >= cmBenchmark;
+    if (highPop && highProfit) {
+      i.quadrant = 'star';
+      i.qLabel = '⭐ Star';
+      i.advice = 'Menu unggulan! Pertahankan kualitas & jadikan menu andalan promo.';
+    } else if (highPop && !highProfit) {
+      i.quadrant = 'plowhorse';
+      i.qLabel = '🐴 Plowhorse';
+      i.advice = 'Laris tapi margin tipis. Naikkan harga perlahan atau efisiensi takaran resep.';
+    } else if (!highPop && highProfit) {
+      i.quadrant = 'puzzle';
+      i.qLabel = '🧩 Puzzle';
+      i.advice = 'Margin tinggi tapi kurang laku. Gencarkan upsell kasir & banner promo.';
+    } else {
+      i.quadrant = 'dog';
+      i.qLabel = '🐶 Dog';
+      i.advice = 'Kurang laku & margin rendah. Pertimbangkan re-formula atau hapus dari menu.';
+    }
+  });
+
+  return { items, totalQty, totalRevenue, totalCogs, totalProfit, avgCogsPct, popBenchmark, cmBenchmark };
+}
+
+function buildMenuMatrixSvg(data) {
+  const { items, popBenchmark, cmBenchmark } = data;
+  const w = 620, h = 280, padL = 62, padR = 24, padT = 20, padB = 42;
+  const maxPop = Math.max(popBenchmark * 2, 15, ...items.map(i => i.popPct)) * 1.15;
+  const maxCm = Math.max(cmBenchmark * 2, 15000, ...items.map(i => i.cm)) * 1.15;
+
+  const x = v => padL + (v / maxPop) * (w - padL - padR);
+  const y = v => h - padB - (v / maxCm) * (h - padT - padB);
+  const bx = x(popBenchmark), by = y(cmBenchmark);
+
+  const colorMap = { star: '#16a34a', plowhorse: '#d97706', puzzle: '#0284c7', dog: '#dc2626' };
+
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;">
+    <!-- Quadrant Backgrounds -->
+    <rect x="${bx}" y="${padT}" width="${w - padR - bx}" height="${by - padT}" fill="#f0fdf4"/>
+    <rect x="${padL}" y="${padT}" width="${bx - padL}" height="${by - padT}" fill="#f0f9ff"/>
+    <rect x="${bx}" y="${by}" width="${w - padR - bx}" height="${h - padB - by}" fill="#fffbeb"/>
+    <rect x="${padL}" y="${by}" width="${bx - padL}" height="${h - padB - by}" fill="#fef2f2"/>
+
+    <!-- Axis & Benchmark Lines -->
+    <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${h - padB}" stroke="#94a3b8" stroke-width="1.2"/>
+    <line x1="${padL}" y1="${h - padB}" x2="${w - padR}" y2="${h - padB}" stroke="#94a3b8" stroke-width="1.2"/>
+    <line x1="${bx}" y1="${padT}" x2="${bx}" y2="${h - padB}" stroke="#475569" stroke-dasharray="4,4"/>
+    <line x1="${padL}" y1="${by}" x2="${w - padR}" y2="${by}" stroke="#475569" stroke-dasharray="4,4"/>
+
+    <!-- Quadrant Labels -->
+    <text x="${padL + 8}" y="${padT + 14}" font-size="10.5" font-weight="700" fill="#0369a1">PUZZLE (Untung Tinggi)</text>
+    <text x="${w - padR - 8}" y="${padT + 14}" font-size="10.5" font-weight="700" fill="#15803d" text-anchor="end">STAR (Andalan)</text>
+    <text x="${padL + 8}" y="${h - padB - 8}" font-size="10.5" font-weight="700" fill="#b91c1c">DOG (Evaluasi)</text>
+    <text x="${w - padR - 8}" y="${h - padB - 8}" font-size="10.5" font-weight="700" fill="#b45309" text-anchor="end">PLOWHORSE (Laris Tipis)</text>
+
+    <!-- Data Dots (with smart label collision avoidance) -->
+    ${(() => {
+      const placed = [];
+      const sorted = items.map(i => ({
+        item: i,
+        cx: x(i.popPct),
+        cy: y(i.cm)
+      })).sort((a, b) => a.cx - b.cx || a.cy - b.cy);
+
+      return sorted.map(pt => {
+        const { item: i, cx, cy } = pt;
+        const label = i.name.split(' ').slice(0, 2).join(' ');
+        const nearLeft = cx < padL + 58;
+        const nearRight = cx > w - padR - 58;
+        const anchor = nearLeft ? 'start' : nearRight ? 'end' : 'middle';
+        const tx = nearLeft ? cx + 10 : nearRight ? cx - 10 : cx;
+        let ty = cy - 10;
+        for (const p of placed) {
+          if (Math.abs(p.tx - tx) < 88 && Math.abs(p.ty - ty) < 12) {
+            ty = p.ty > cy ? cy - 12 : cy + 16;
+          }
+        }
+        ty = Math.max(padT + 22, Math.min(h - padB - 4, ty));
+        placed.push({ tx, ty });
+        return `
+      <g>
+        <circle cx="${cx}" cy="${cy}" r="7" fill="${colorMap[i.quadrant]}" stroke="#fff" stroke-width="2">
+          <title>${esc(i.name)} | Terjual: ${i.qty} (${i.popPct.toFixed(1)}%) | Margin: ${fmtRp(i.cm)} | COGS: ${i.cogsPct.toFixed(1)}%</title>
+        </circle>
+        <text x="${tx}" y="${ty}" font-size="9.5" font-weight="700" fill="#1e293b" text-anchor="${anchor}">${esc(label)}</text>
+      </g>`;
+      }).join('');
+    })()}
+
+    <!-- Axis Titles -->
+    <text x="${(padL + w - padR) / 2}" y="${h - 10}" font-size="11" font-weight="700" fill="#475569" text-anchor="middle">Popularitas Penjualan (%)</text>
+    <text x="16" y="${(padT + h - padB) / 2}" font-size="11" font-weight="700" fill="#475569" text-anchor="middle" transform="rotate(-90 16 ${(padT + h - padB) / 2})">Margin Kontribusi (Rp)</text>
+  </svg>`;
+}
+
+function renderMenuEngineeringView() {
+  const data = computeMenuEngineering();
+  const cogs = data.avgCogsPct;
+  const healthLabel = cogs <= 35 ? 'Sehat & Ideal' : cogs <= 45 ? 'Waspada' : 'Tinggi (Perlu Evaluasi)';
+  const healthColor = cogs <= 35 ? '#16a34a' : cogs <= 45 ? '#d97706' : '#dc2626';
+  const countQ = q => data.items.filter(i => i.quadrant === q).length;
+
+  return `
+    <div class="card-header" style="margin-bottom:14px;">
+      <div class="pill-bar">
+        <button class="pill ${ui.reportPeriod === 'today' ? 'active' : ''}" onclick="ui.reportPeriod='today';renderStaffShell()">Hari Ini</button>
+        <button class="pill ${ui.reportPeriod === 'month' ? 'active' : ''}" onclick="ui.reportPeriod='month';renderStaffShell()">Bulan Ini</button>
+        <button class="pill ${ui.reportPeriod === 'all' ? 'active' : ''}" onclick="ui.reportPeriod='all';renderStaffShell()">Semua Periode</button>
+      </div>
+      <span class="badge ${cogs <= 35 ? 'badge-success' : cogs <= 45 ? 'badge-warning' : 'badge-danger'}">COGS Bisnis: ${cogs.toFixed(1)}% (${healthLabel})</span>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+        <div>
+          <h3 class="card-title">Skor Kesehatan COGS (Food &amp; Beverage Cost %)</h3>
+          <p class="muted" style="font-size:12.5px;">Standar sehat coffee shop: <strong>25% – 35%</strong>. Semakin rendah COGS%, semakin besar ruang laba bersih.</p>
+        </div>
+        <div style="font-size:28px;font-weight:800;color:${healthColor};">${cogs.toFixed(1)}%</div>
+      </div>
+      <div class="health-bar-track">
+        <div class="health-bar-fill" style="width:${Math.min(100, cogs * 1.4)}%;background:${healthColor};"></div>
+      </div>
+      <div style="display:flex;justify-content:space-between;font-size:11.5px;" class="muted">
+        <span>0%</span><span>Ideal ≤ 35%</span><span>Waspada 36–45%</span><span>Tinggi &gt; 45%</span>
+      </div>
+    </div>
+
+    <div class="me-legend-grid">
+      <div class="kpi-card"><div class="kpi-label">⭐ Star (Andalan)</div><div class="kpi-value text-success">${countQ('star')}</div><div class="kpi-trend muted">Laris &amp; margin tinggi</div></div>
+      <div class="kpi-card"><div class="kpi-label">🐴 Plowhorse</div><div class="kpi-value text-warning">${countQ('plowhorse')}</div><div class="kpi-trend muted">Laris, margin tipis</div></div>
+      <div class="kpi-card"><div class="kpi-label">🧩 Puzzle</div><div class="kpi-value text-teal">${countQ('puzzle')}</div><div class="kpi-trend muted">Margin tinggi, kurang laku</div></div>
+      <div class="kpi-card"><div class="kpi-label">🐶 Dog (Evaluasi)</div><div class="kpi-value text-danger">${countQ('dog')}</div><div class="kpi-trend muted">Kurang laku &amp; tipis</div></div>
+    </div>
+
+    <div class="card" style="margin-bottom:18px;">
+      <div class="card-header">
+        <h3 class="card-title">Matriks Menu Engineering (Kasavana &amp; Smith)</h3>
+        <span class="muted" style="font-size:12px;">Benchmark Pop: ${data.popBenchmark.toFixed(1)}% • Margin: ${fmtRp(data.cmBenchmark)}</span>
+      </div>
+      ${buildMenuMatrixSvg(data)}
+    </div>
+
+    <div class="card">
+      <div class="card-header">
+        <h3 class="card-title">Tabel Analisis COGS &amp; Rekomendasi per Menu</h3>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Menu</th>
+              <th>Terjual</th>
+              <th>HPP</th>
+              <th>Harga</th>
+              <th>COGS %</th>
+              <th>Margin/Unit</th>
+              <th>Kategori Matriks</th>
+              <th>Rekomendasi Strategi</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${data.items.slice().sort((a, b) => b.totalProfit - a.totalProfit).map(i => `
+              <tr>
+                <td><div class="fw-700">${esc(i.name)}</div><div class="muted" style="font-size:11px;">${esc(i.category)} • Omzet ${fmtRp(i.revenue)}</div></td>
+                <td class="fw-700">${i.qty} <span class="muted" style="font-size:11px;">(${i.popPct.toFixed(1)}%)</span></td>
+                <td>${fmtRp(i.hpp)}</td>
+                <td>${fmtRp(i.price)}</td>
+                <td class="fw-700 ${i.cogsPct <= 35 ? 'text-success' : i.cogsPct <= 45 ? 'text-warning' : 'text-danger'}">${i.cogsPct.toFixed(1)}%</td>
+                <td class="fw-700 text-teal">${fmtRp(i.cm)}</td>
+                <td><span class="me-badge me-${i.quadrant}">${i.qLabel}</span></td>
+                <td style="font-size:12px;max-width:220px;">${esc(i.advice)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
