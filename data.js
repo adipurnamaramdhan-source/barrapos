@@ -60,7 +60,13 @@ function createSeedData() {
       driveFolderId: '',
       spreadsheetId: '1uimzpRgE3BCXFixanFAeF_GuujO96NzGDcH5OVITlgQ',
       autoSyncSheets: true,
-      lastSyncAt: ''
+      lastSyncAt: '',
+      logoImage: '',
+      logoLh3Url: '',
+      soundEnabled: true,
+      labelWidthMm: 50,
+      labelHeightMm: 30,
+      labelShowLogo: true
     },
 
     users: [
